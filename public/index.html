@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Texas Hold'em</title>
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♠️</text></svg>" />
+</head>
+<body>
+
+  <!-- ------------------------------------------------------------ lobby -- -->
+  <section id="lobby" class="screen">
+    <div class="lobby-card">
+      <h1>Texas Hold'em</h1>
+      <p class="tagline">Create a table, share the code, deal in your friends.</p>
+
+      <label class="field">
+        <span>Your name</span>
+        <input id="nameInput" type="text" maxlength="14" placeholder="e.g. Alex" autocomplete="off" />
+      </label>
+
+      <button id="createBtn" class="btn primary big">Create Room</button>
+
+      <div class="divider"><span>or</span></div>
+
+      <div class="join-row">
+        <input id="codeInput" type="text" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false" />
+        <button id="joinBtn" class="btn big">Join Room</button>
+      </div>
+
+      <p id="lobbyError" class="error"></p>
+
+      <details class="rules">
+        <summary>House rules</summary>
+        <ul>
+          <li>2,000 starting chips · 2 to 6 players</li>
+          <li>Blinds start at 10/20 and double each time the button laps the table</li>
+          <li>No-limit betting with proper side pots on all-ins</li>
+          <li>45 seconds to act, then you're auto-checked or folded</li>
+          <li>Hands deal automatically until one player has all the chips</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------------------ table -- -->
+  <section id="game" class="screen hidden">
+    <header class="topbar">
+      <div class="room-code">
+        <span class="label">Room</span>
+        <strong id="roomCode">----</strong>
+      </div>
+      <button id="copyBtn" class="btn ghost small">Copy invite link</button>
+      <div class="spacer"></div>
+      <div id="handInfo" class="hand-info"></div>
+      <button id="leaveBtn" class="btn ghost small danger">Leave</button>
+    </header>
+
+    <main class="table-wrap">
+      <div class="felt">
+        <div class="board">
+          <div id="stageLabel" class="stage-label">Waiting for players</div>
+          <div id="community" class="community"></div>
+          <div id="pot" class="pot"></div>
+        </div>
+        <div id="seats" class="seats"></div>
+      </div>
+
+      <aside class="sidebar">
+        <div id="results" class="results hidden"></div>
+        <div class="log-panel">
+          <h3>Table log</h3>
+          <div id="log" class="log"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="actionbar">
+      <div id="hostControls" class="host-controls hidden">
+        <button id="startBtn" class="btn primary">Start Hand</button>
+        <button id="resetBtn" class="btn ghost small">Reset chips</button>
+      </div>
+
+      <div id="waitingNote" class="waiting-note"></div>
+
+      <div id="actions" class="actions hidden">
+        <div class="raise-controls">
+          <input id="raiseSlider" type="range" min="0" max="100" step="1" />
+          <div class="raise-row">
+            <input id="raiseInput" type="number" />
+            <button class="btn chip-btn" data-fraction="0.5">½ pot</button>
+            <button class="btn chip-btn" data-fraction="1">Pot</button>
+            <button class="btn chip-btn" data-fraction="max">All in</button>
+          </div>
+        </div>
+        <div class="action-buttons">
+          <button id="foldBtn" class="btn fold">Fold</button>
+          <button id="callBtn" class="btn call">Call</button>
+          <button id="raiseBtn" class="btn raise">Raise</button>
+        </div>
+      </div>
+
+      <div id="timer" class="timer hidden"><div id="timerFill" class="timer-fill"></div></div>
+    </footer>
+  </section>
+
+  <!-- ------------------------------------------------- leave confirmation -- -->
+  <div id="leaveModal" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="leaveTitle">
+      <h2 id="leaveTitle">Are you sure you want to leave?</h2>
+      <p id="leaveBody">You'll lose your seat and any chips you've put in the pot.</p>
+      <button id="confirmLeaveBtn" class="btn-danger-solid">Leave table</button>
+      <button id="cancelLeaveBtn" class="btn-text">Never mind, take me back</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/client.js"></script>
+</body>
+</html>
