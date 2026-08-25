@@ -85,34 +85,30 @@ const check = (label, condition, detail = '') => {
     // Let the deal animation settle.
     await new Promise((r) => setTimeout(r, 700));
 
-    // ---- geometry: every seat must sit inside the felt, clear of the rail ----
+    // ---- geometry: every seat must sit on the table, not off into the margin ----
     const geometry = await pages[0].evaluate(() => {
       const felt = document.querySelector('.felt');
       const f = felt.getBoundingClientRect();
-      const railInset = parseFloat(getComputedStyle(felt, '::after').inset) || 22;
 
-      // Ellipse of the playing surface.
-      const cx = f.left + f.width / 2;
-      const cy = f.top + f.height / 2;
-      const rx = f.width / 2 - railInset;
-      const ry = f.height / 2 - railInset;
-
+      // The table is a rounded rectangle: seats ring its outer edge (their
+      // centres land on the rail), so we test against the felt's own rectangle,
+      // not the turquoise playing-surface ellipse that an oval table would use.
       const seats = [...document.querySelectorAll('.seat')].map((el) => {
         const r = el.getBoundingClientRect();
         const px = r.left + r.width / 2;
         const py = r.top + r.height / 2;
-        // <1 means the seat centre is inside the felt ellipse.
-        const norm = ((px - cx) / rx) ** 2 + ((py - cy) / ry) ** 2;
+        const outsideRail =
+          px < f.left - 1 || px > f.left + f.width + 1 ||
+          py < f.top - 1 || py > f.top + f.height + 1;
         return {
           name: el.querySelector('.seat-name')?.textContent ?? '?',
-          norm: Number(norm.toFixed(3)),
+          outsideRail,
           offscreen: r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight,
         };
       });
 
       return {
         felt: { w: Math.round(f.width), h: Math.round(f.height) },
-        railInset,
         seats,
         cards: document.querySelectorAll('.card').length,
         boardCards: document.querySelectorAll('#community .card').length,
@@ -120,16 +116,16 @@ const check = (label, condition, detail = '') => {
       };
     });
 
-    console.log(`       felt ${geometry.felt.w}x${geometry.felt.h}, rail ${geometry.railInset}px`);
+    console.log(`       felt ${geometry.felt.w}x${geometry.felt.h}`);
     for (const s of geometry.seats) {
-      console.log(`       seat ${s.name.padEnd(12)} ellipse-norm ${s.norm}`);
+      console.log(`       seat ${s.name.padEnd(12)} on-rail=${!s.outsideRail}`);
     }
 
     check('no seat rendered off-screen', geometry.seats.every((s) => !s.offscreen));
     check(
-      'every seat sits on the felt, not the rail',
-      geometry.seats.every((s) => s.norm < 1),
-      geometry.seats.filter((s) => s.norm >= 1).map((s) => `${s.name} at ${s.norm}`).join(', ')
+      'every seat sits on the table, not off into the margin',
+      geometry.seats.every((s) => !s.outsideRail),
+      geometry.seats.filter((s) => s.outsideRail).map((s) => s.name).join(', ')
     );
     check('hole cards dealt', geometry.cards >= SEATS * 2, `found ${geometry.cards}`);
     check('pot shows the blinds', /30/.test(geometry.potText), geometry.potText);

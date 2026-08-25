@@ -8,7 +8,9 @@
     "dev": "node --watch server.js",
     "test": "node test/smoke.js",
     "test:e2e": "node test/e2e.js",
-    "test:visual": "node test/visual.js"
+    "test:visual": "node test/visual.js",
+    "test:seating": "node test/seating.js",
+    "test:modal": "node test/modal.js"
   },
   "engines": {
     "node": ">=18"

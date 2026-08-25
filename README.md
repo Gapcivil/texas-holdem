@@ -3,11 +3,46 @@
 Multiplayer no-limit Texas Hold'em. One player creates a table, gets a 4-character
 code, and shares the link — everyone else joins from their own browser.
 
-- **1,000** starting chips, blinds **10/20**, up to **8** players per table
+- **2,000** starting chips, **2–6** players per table
+- Blinds start at **10/20** and **double** on a schedule that depends on table size:
+  heads-up every 10 hands, 3–4 players every 2 rounds, 5–6 players every round →
+  10/20 → 20/40 → 40/80 → 80/160 → 160/320 → …
+- Rectangular table with fixed seating sides (see below)
 - Real hand evaluation (all 21 five-card combinations out of seven)
 - Proper **side pots** when players are all in for different amounts
 - 45-second action clock, then you're auto-checked or auto-folded
 - Server-authoritative: your hole cards are never sent to anyone else's browser
+
+## Seating
+
+The table has four named sides — **a** top/north, **b** right/east, **c**
+bottom/south, **d** left/west. Clockwise runs `a → b → c → d`.
+
+| Players | a | b | c | d |
+|:--|:-:|:-:|:-:|:-:|
+| 2 | 1 | – | 1 | – |
+| 3 | 1 | – | 1 | 1 |
+| 4 | 1 | 1 | 1 | 1 |
+| 5 | 2 | 1 | 1 | 1 |
+| 6 | 2 | 1 | 2 | 1 |
+
+A side with one player seats them at its midpoint; a side with two spaces them
+evenly at 1/3 and 2/3.
+
+**You are always on side c.** Each client rotates the ring so the viewer sits at
+the bottom, which means the same table looks different to each player — but the
+clockwise order, the button, and the blinds are identical for everyone.
+`npm run test:seating` asserts exactly that.
+
+### Blind levels
+
+The level rises after a fixed number of hands that depends on the number of
+funded players when the level began (so a bust mid-level never shortens the
+lap): **heads-up every 10 hands, 3–4 players every 2 button rotations, 5–6
+players every rotation**. The dealer, small-blind, and big-blind roles are
+marked on the table — a white **D** coin for the button and white circles for
+**Small Blind** / **Big Blind** — and the seat whose turn it is gets a green
+ring.
 
 ## Run it locally
 

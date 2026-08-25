@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { createDeck, shuffle } = require('./deck');
 const { evaluateSeven, compareScores } = require('./handEvaluator');
 
@@ -47,6 +48,7 @@ class Room {
 
     this.deck = [];
     this.community = [];
+    this.dealOrder = [];
     this.stage = 'waiting'; // waiting | preflop | flop | turn | river | showdown
     this.handNumber = 0;
 
@@ -55,13 +57,17 @@ class Room {
     this.currentBet = 0;
     this.minRaise = CONFIG.BASE_BIG_BLIND;
 
-    // Blinds go up once the button has made a full lap back to whoever held it
-    // when the level started. Tracking the anchor player (rather than counting
-    // hands) keeps the lap honest when someone busts mid-level.
+    // Blinds escalate on a schedule that depends on the size of the table:
+    //   heads-up (2)    — every 10 hands
+    //   3–4 players     — every 2 full rotations of the button
+    //   5–6 players     — every single rotation of the button
+    // handsPerLevel is set from the number of funded players at level start so a
+    // bust mid-level doesn't shorten the lap.
     this.blindLevel = 0;
-    this.levelAnchorId = null;
     this.handsThisLevel = 0;
-    this.seatsAtLevelStart = 0;
+    this.handsPerLevel = 0;
+    this.smallBlindId = null;
+    this.bigBlindId = null;
 
     this.log = [];
     this.results = []; // filled at the end of a hand for the summary panel
@@ -148,23 +154,18 @@ class Room {
     return CONFIG.BASE_BIG_BLIND * 2 ** this.blindLevel;
   }
 
-  // Called once per hand, after the button has moved. Raises the level when the
-  // button lands back on the player who held it at the start of this level.
-  updateBlindLevel(dealerId, fundedCount) {
-    if (this.levelAnchorId === null) {
-      this.levelAnchorId = dealerId;
-      this.handsThisLevel = 0;
-      this.seatsAtLevelStart = fundedCount;
-    } else if (
-      dealerId === this.levelAnchorId ||
-      // Safety net: if the anchor busted the button can never return to them,
-      // so fall back to "as many hands as there were seats" for the lap.
-      this.handsThisLevel >= this.seatsAtLevelStart
-    ) {
+  // Called once per hand, after the button has moved. Raises the level after the
+  // table-size-dependent number of hands has been dealt since the last raise.
+  updateBlindLevel(fundedCount) {
+    if (this.handsPerLevel === 0) {
+      // Heads-up: a flat 10 hands per level. Otherwise it's a number of full
+      // button rotations — two for 3–4 players, one for 5–6.
+      this.handsPerLevel =
+        fundedCount === 2 ? 10 : fundedCount * (fundedCount <= 4 ? 2 : 1);
+    }
+    if (this.handsThisLevel >= this.handsPerLevel) {
       this.blindLevel += 1;
-      this.levelAnchorId = dealerId;
       this.handsThisLevel = 0;
-      this.seatsAtLevelStart = fundedCount;
       this.say(`Blinds up: ${this.smallBlind()}/${this.bigBlind()}.`);
     }
     this.handsThisLevel += 1;
@@ -206,26 +207,44 @@ class Room {
     }
 
     const dealtIn = (p) => p.dealtIn;
-    this.dealerIndex = this.nextIndex(this.dealerIndex, dealtIn);
 
-    this.updateBlindLevel(this.players[this.dealerIndex].id, funded.length);
+    if (this.dealerIndex < 0) {
+      // First hand of a game: draw for the button instead of always seat 0.
+      const seats = this.players.map((p, i) => (p.dealtIn ? i : -1)).filter((i) => i >= 0);
+      this.dealerIndex = seats[crypto.randomInt(0, seats.length)];
+      this.say(`${this.players[this.dealerIndex].name} draws the dealer button.`);
+    } else {
+      this.dealerIndex = this.nextIndex(this.dealerIndex, dealtIn);
+    }
+
+    this.updateBlindLevel(funded.length);
     this.minRaise = this.bigBlind();
 
     const headsUp = this.players.filter(dealtIn).length === 2;
     const sbIndex = headsUp ? this.dealerIndex : this.nextIndex(this.dealerIndex, dealtIn);
     const bbIndex = this.nextIndex(sbIndex, dealtIn);
 
+    // Record the blind roles so the client can hang the SB/BB markers on the
+    // right seats; cleared at the end of the hand.
+    this.smallBlindId = this.players[sbIndex].id;
+    this.bigBlindId = this.players[bbIndex].id;
+
     this.postBlind(this.players[sbIndex], this.smallBlind(), 'small blind');
     this.postBlind(this.players[bbIndex], this.bigBlind(), 'big blind');
     this.currentBet = this.bigBlind();
 
-    // Deal one card at a time, starting left of the button.
+    // Deal one card at a time, twice around: small blind first, button last.
+    const dealOrder = [sbIndex];
+    let seat = sbIndex;
+    for (let i = 0; i < this.players.length; i++) {
+      seat = this.nextIndex(seat, dealtIn);
+      if (seat < 0 || seat === sbIndex) break;
+      dealOrder.push(seat);
+    }
+
+    this.dealOrder = dealOrder.map((i) => this.players[i].id);
     for (let round = 0; round < 2; round++) {
-      let seat = this.dealerIndex;
-      for (let i = 0; i < this.players.length; i++) {
-        seat = this.nextIndex(seat, dealtIn);
-        this.players[seat].hole.push(this.deck.pop());
-      }
+      for (const index of dealOrder) this.players[index].hole.push(this.deck.pop());
     }
 
     this.stage = 'preflop';
@@ -306,7 +325,10 @@ class Room {
 
         const increase = raiseTo - this.currentBet;
         this.commit(player, raiseTo - player.bet);
-        if (increase >= this.minRaise) this.minRaise = increase;
+        // Each full raise doubles the minimum re-raise: a raise of 20 makes the
+        // next minimum 40, a re-raise of 40 makes the next 80, and so on. A
+        // short all-in (increase < minRaise) is legal but doesn't advance it.
+        if (increase >= this.minRaise) this.minRaise = increase * 2;
         this.currentBet = raiseTo;
 
         const opened = toCall === 0;
@@ -520,6 +542,7 @@ class Room {
     });
 
     this.results = [...payouts.entries()].map(([player, amount]) => ({
+      id: player.id,
       name: player.name,
       amount,
       hand: player.evaluation.name,
@@ -537,7 +560,7 @@ class Room {
     this.finalPot = amount;
     if (winner) {
       winner.chips += amount;
-      this.results = [{ name: winner.name, amount, hand: 'everyone folded', cards: null }];
+      this.results = [{ id: winner.id, name: winner.name, amount, hand: 'everyone folded', cards: null }];
       this.say(`${winner.name} wins ${amount} — everyone folded.`);
     }
     this.stage = 'showdown';
@@ -585,6 +608,8 @@ class Room {
       p.lastAction = '';
     }
     this.community = [];
+    this.smallBlindId = null;
+    this.bigBlindId = null;
     if (message) this.say(message);
     this.onUpdate();
   }
@@ -594,9 +619,8 @@ class Room {
     this.handNumber = 0;
     // A fresh game starts at the base blinds again.
     this.blindLevel = 0;
-    this.levelAnchorId = null;
     this.handsThisLevel = 0;
-    this.seatsAtLevelStart = 0;
+    this.handsPerLevel = 0;
     this.dealerIndex = -1;
     this.say(`Chips reset to ${CONFIG.START_CHIPS} · blinds back to ${this.smallBlind()}/${this.bigBlind()}.`);
   }
@@ -720,11 +744,14 @@ class Room {
       smallBlind: this.smallBlind(),
       blindLevel: this.blindLevel,
       maxPlayers: CONFIG.MAX_PLAYERS,
-      // How many more hands at this level before the button completes its lap.
-      handsUntilRaise: this.levelAnchorId
-        ? Math.max(0, this.seatsAtLevelStart - this.handsThisLevel)
+      // How many more hands before the blinds escalate at this table size.
+      handsUntilRaise: this.handsPerLevel > 0
+        ? Math.max(0, this.handsPerLevel - this.handsThisLevel)
         : null,
       dealerId: this.players[this.dealerIndex]?.id ?? null,
+      smallBlindId: this.smallBlindId,
+      bigBlindId: this.bigBlindId,
+      dealOrder: this.dealOrder,
       turnId: this.currentIndex >= 0 ? this.players[this.currentIndex]?.id ?? null : null,
       deadline: this.deadline,
       hostId: this.hostId,

@@ -35,7 +35,7 @@
         <summary>House rules</summary>
         <ul>
           <li>2,000 starting chips · 2 to 6 players</li>
-          <li>Blinds start at 10/20 and double each time the button laps the table</li>
+          <li>Blinds start at 10/20 and double — every 10 hands heads-up, every 2 rounds for 3–4 players, every round for 5–6</li>
           <li>No-limit betting with proper side pots on all-ins</li>
           <li>45 seconds to act, then you're auto-checked or folded</li>
           <li>Hands deal automatically until one player has all the chips</li>
@@ -69,6 +69,10 @@
 
       <aside class="sidebar">
         <div id="results" class="results hidden"></div>
+        <div class="leaderboard">
+          <h3>Chip count</h3>
+          <div id="leaderboardRows" class="leaderboard-rows"></div>
+        </div>
         <div class="log-panel">
           <h3>Table log</h3>
           <div id="log" class="log"></div>
@@ -78,8 +82,7 @@
 
     <footer class="actionbar">
       <div id="hostControls" class="host-controls hidden">
-        <button id="startBtn" class="btn primary">Start Hand</button>
-        <button id="resetBtn" class="btn ghost small">Reset chips</button>
+        <button id="startBtn" class="btn green">Start Game</button>
       </div>
 
       <div id="waitingNote" class="waiting-note"></div>

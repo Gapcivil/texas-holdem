@@ -64,6 +64,19 @@ check('identical hands tie', () => {
   assert.strictEqual(compareScores(a, b), 0);
 });
 
+check('winning five cards are the exact best hand (Q,K / Q 7 8 A 3)', () => {
+  // The user's worked example: hole Q+K, board Q 7 8 A 3 wins as a pair of
+  // queens. The five cards to highlight are the pair plus the three best
+  // kickers (K, A, 8) — the 7 and 3 must be dropped.
+  const eval = evaluateSeven(['Qh', 'Ks', 'Qs', '7d', '8c', 'Ad', '3h']);
+  assert.strictEqual(eval.name, 'Pair of Queens');
+  assert.deepStrictEqual(
+    eval.cards.map((c) => c[0]).sort(),
+    ['8', 'A', 'K', 'Q', 'Q'],
+    `wrong five cards: ${eval.cards.join(' ')}`
+  );
+});
+
 /* ------------------------------------------------------------ game engine -- */
 
 console.log('\nGame engine (random play)');
@@ -185,32 +198,54 @@ check('table is capped at 6 players', () => {
   room.clearTimers();
 });
 
-check('blinds double once the button laps a 4-handed table', () => {
+check('4 players: blinds double after 2 full rotations (8 hands)', () => {
   const room = freshRoom(4);
-  const levels = dealOnly(room, 9);
+  const levels = dealOnly(room, 17);
   const seen = levels.map((l) => `${l.sb}/${l.bb}`);
-  // Hands 1-4 are one lap at 10/20; the lap completes on hand 5.
-  assert.deepStrictEqual(seen.slice(0, 4), ['10/20', '10/20', '10/20', '10/20'], seen.join(' '));
-  assert.deepStrictEqual(seen.slice(4, 8), ['20/40', '20/40', '20/40', '20/40'], seen.join(' '));
-  assert.strictEqual(seen[8], '40/80', seen.join(' '));
+  // Hands 1-8 are two laps at 10/20; the raise lands on hand 9.
+  assert.deepStrictEqual(
+    seen.slice(0, 8),
+    Array(8).fill('10/20'),
+    seen.join(' ')
+  );
+  assert.deepStrictEqual(
+    seen.slice(8, 16),
+    Array(8).fill('20/40'),
+    seen.join(' ')
+  );
+  assert.strictEqual(seen[16], '40/80', seen.join(' '));
   room.clearTimers();
 });
 
-check('the lap is measured by the button returning to the same player', () => {
+check('3 players: blinds double after 2 full rotations (6 hands)', () => {
   const room = freshRoom(3);
-  const levels = dealOnly(room, 7);
-  const anchor = levels[0].dealer;
-  // The level must change exactly when the button comes back to the anchor.
-  for (const l of levels) {
-    const lapped = l.hand > 1 && l.dealer === anchor;
-    if (lapped) {
-      assert.ok(l.bb > 20 || l.hand === 1, `blinds should have risen on hand ${l.hand}`);
-    }
-  }
+  const levels = dealOnly(room, 13);
   assert.deepStrictEqual(
     levels.map((l) => l.bb),
-    [20, 20, 20, 40, 40, 40, 80],
+    [20, 20, 20, 20, 20, 20, 40, 40, 40, 40, 40, 40, 80],
     levels.map((l) => `${l.hand}:${l.dealer}:${l.bb}`).join(' ')
+  );
+  room.clearTimers();
+});
+
+check('heads-up: blinds double every 10 hands', () => {
+  const room = freshRoom(2);
+  const levels = dealOnly(room, 21);
+  assert.deepStrictEqual(
+    levels.map((l) => l.bb),
+    [...Array(10).fill(20), ...Array(10).fill(40), 80],
+    levels.map((l) => `${l.hand}:${l.bb}`).join(' ')
+  );
+  room.clearTimers();
+});
+
+check('5 players: blinds double after a single rotation (5 hands)', () => {
+  const room = freshRoom(5);
+  const levels = dealOnly(room, 11);
+  assert.deepStrictEqual(
+    levels.map((l) => l.bb),
+    [20, 20, 20, 20, 20, 40, 40, 40, 40, 40, 80],
+    levels.map((l) => `${l.hand}:${l.bb}`).join(' ')
   );
   room.clearTimers();
 });
@@ -236,9 +271,69 @@ check('blinds keep doubling past the listed levels', () => {
 
 check('raising the level also raises the minimum raise', () => {
   const room = freshRoom(3);
-  dealOnly(room, 4); // hand 4 is the first at 20/40
+  dealOnly(room, 7); // hand 7 is the first at 20/40 (3 players: 6 hands per level)
   assert.strictEqual(room.bigBlind(), 40);
   assert.strictEqual(room.minRaise, 40, `minRaise was ${room.minRaise}`);
+  room.clearTimers();
+});
+
+check('the blind roles are exposed so the client can mark SB and BB', () => {
+  const room = freshRoom(4);
+  room.startHand();
+  const d = room.dealerIndex;
+  const sb = room.players[(d + 1) % 4];
+  const bb = room.players[(d + 2) % 4];
+  const view = room.getStateFor(room.players[0].id);
+  assert.strictEqual(view.dealerId, room.players[d].id, 'dealer id should be exposed');
+  assert.strictEqual(view.smallBlindId, sb.id, 'small blind id should be exposed');
+  assert.strictEqual(view.bigBlindId, bb.id, 'big blind id should be exposed');
+  room.clearTimers();
+});
+
+check('the first button is drawn at random, not always seat 0', () => {
+  // Deal many fresh games; the first dealer must spread across every seat.
+  const counts = new Map();
+  const trials = 300;
+  for (let t = 0; t < trials; t++) {
+    const room = freshRoom(5);
+    room.startHand();
+    const d = room.dealerIndex;
+    counts.set(d, (counts.get(d) || 0) + 1);
+    room.clearTimers();
+  }
+  assert.strictEqual(counts.size, 5, `only ${counts.size} distinct seats got the button`);
+  for (const n of counts.values()) {
+    assert.ok(n > 15, `seat was too rarely chosen (${n}/${trials})`);
+  }
+});
+
+check('deal order starts at the small blind and ends on the button', () => {
+  const room = freshRoom(5);
+  room.startHand();
+  const d = room.dealerIndex;
+  const sb = (d + 1) % 5;
+  const bb = (d + 2) % 5;
+
+  assert.strictEqual(room.dealOrder[0], room.players[sb].id, 'first card should go to the small blind');
+  assert.strictEqual(room.dealOrder[room.dealOrder.length - 1], room.players[d].id,
+    'last card should go to the dealer');
+  // Every dealt-in player appears exactly once in the order.
+  assert.strictEqual(room.dealOrder.length, 5);
+  assert.strictEqual(new Set(room.dealOrder).size, 5);
+  room.clearTimers();
+});
+
+check('heads-up deal order: small blind (button) first, big blind last', () => {
+  const room = freshRoom(2);
+  room.startHand();
+  const d = room.dealerIndex;
+  const bb = (d + 1) % 2;
+  // Heads-up the button posts the small blind and acts first, so cards start
+  // on the button and the big blind receives last.
+  assert.strictEqual(room.dealOrder[0], room.players[d].id,
+    'heads-up, the button (small blind) is dealt first');
+  assert.strictEqual(room.dealOrder[1], room.players[bb].id,
+    'big blind gets the last card heads-up');
   room.clearTimers();
 });
 
@@ -299,18 +394,28 @@ check('side pots split correctly with uneven all-ins', () => {
   room.players[0].chips = 100;
   room.players[1].chips = 300;
   room.players[2].chips = 1000;
+  const bank = room.players.reduce((s, p) => s + p.chips, 0);
 
+  // Pin the dealer to seat 0 so the all-in scenario is deterministic; a random
+  // draw can put the short stack in a blind and change the outcome.
+  room.dealerIndex = 0;
   room.startHand();
   let guard = 0;
   while (room.stage !== 'showdown' && room.stage !== 'waiting' && guard++ < 200) {
     const seat = room.players[room.currentIndex];
     const view = room.getStateFor(seat.id).you;
-    room.handleAction(seat.id, 'raise', view.maxRaiseTo); // everyone jams
+    // Everyone jams, but legally: raise for all of it when possible, otherwise
+    // call. A short stack that's been re-raised over can only call all in for
+    // less than the current bet — a raise there is invalid and would loop.
+    const action = view.canRaise ? 'raise' : 'call';
+    const amount = view.canRaise ? view.maxRaiseTo : view.toCall;
+    const result = room.handleAction(seat.id, action, amount);
+    assert.ok(result.ok, `rejected a legal ${action} to ${amount}: ${result.error}`);
   }
   room.clearTimers();
 
   const total = room.players.reduce((s, p) => s + p.chips, 0);
-  assert.strictEqual(total, 1400, `expected 1400 chips in play, found ${total}`);
+  assert.strictEqual(total, bank, `expected ${bank} chips in play, found ${total}`);
   assert.ok(room.players[0].chips <= 300, 'short stack won more than it could contest');
 });
 
@@ -330,6 +435,26 @@ check('folding to one player ends the hand immediately', () => {
   assert.strictEqual(room.results[0].amount, 30, 'winner should collect both blinds');
 });
 
+check('each re-raise doubles the minimum raise (20 → 40 → 80)', () => {
+  const room = freshRoom(3);
+  room.startHand();
+
+  const first = room.players[room.currentIndex].id;
+  const r1 = room.handleAction(first, 'raise', 40);
+  assert.ok(r1.ok, `first raise rejected: ${r1.error}`);
+  assert.strictEqual(room.minRaise, 40, `minRaise should double to 40, got ${room.minRaise}`);
+
+  // A re-raise below the doubled minimum is refused.
+  const second = room.players[room.currentIndex].id;
+  const rShort = room.handleAction(second, 'raise', 60);
+  assert.strictEqual(rShort.ok, false, 'a raise below the doubled minimum was accepted');
+
+  const r2 = room.handleAction(second, 'raise', 80);
+  assert.ok(r2.ok, `re-raise to 80 rejected: ${r2.error}`);
+  assert.strictEqual(room.minRaise, 80, `minRaise should double to 80, got ${room.minRaise}`);
+  room.clearTimers();
+});
+
 check('big blind gets the option to raise after a call', () => {
   const room = new Room('OPT');
   room.addPlayer('a', 'A');
@@ -344,6 +469,29 @@ check('big blind gets the option to raise after a call', () => {
   assert.strictEqual(room.stage, 'preflop', 'should still be pre-flop');
   assert.strictEqual(room.players[room.currentIndex].id, bbId, 'big blind should have the option');
   room.clearTimers();
+});
+
+check('showdown results carry the winner id and the five winning cards', () => {
+  const room = freshRoom(2);
+  room.startHand();
+
+  // Check the hand all the way down to a showdown.
+  let guard = 0;
+  while (room.stage !== 'showdown' && room.stage !== 'waiting' && guard++ < 200) {
+    const seat = room.players[room.currentIndex];
+    const view = room.getStateFor(seat.id).you;
+    const action = view.canCheck ? 'check' : 'call';
+    const result = room.handleAction(seat.id, action);
+    assert.ok(result.ok, `rejected a legal ${action}: ${result.error}`);
+  }
+  room.clearTimers();
+
+  assert.strictEqual(room.stage, 'showdown', 'hand did not reach showdown');
+  assert.ok(room.results.length >= 1, 'no winner recorded');
+  for (const r of room.results) {
+    assert.ok(r.id, 'result should carry the winner id');
+    assert.ok(Array.isArray(r.cards) && r.cards.length === 5, 'result should carry five winning cards');
+  }
 });
 
 check("hole cards are hidden from other players", () => {

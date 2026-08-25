@@ -115,8 +115,10 @@ io.on('connection', (socket) => {
     if (room.players.filter((p) => p.chips > 0).length < 2) {
       return socket.emit('notice', 'You need at least 2 players with chips.');
     }
+    // startHand() already broadcasts at the end of its turn setup (via onUpdate
+    // in beginTurn), so don't double-broadcast here — two identical 'preflop'
+    // messages back-to-back would wipe the client's deal animation.
     room.startHand();
-    broadcast(room);
   });
 
   socket.on('resetChips', () => {
@@ -134,7 +136,9 @@ io.on('connection', (socket) => {
     if (!room) return;
     const result = room.handleAction(socket.id, type, amount);
     if (!result.ok) socket.emit('notice', result.error);
-    broadcast(room);
+    // handleAction() already re-broadcasts the table on success (via onUpdate in
+    // advance()), so don't broadcast again here — a second identical message in
+    // the same tick would wipe the client's card-deal and flip animations.
   });
 
   socket.on('leaveRoom', () => {

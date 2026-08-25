@@ -152,11 +152,17 @@ input:focus { border-color: var(--accent); }
 .btn.big { width: 100%; padding: 13px; font-size: 15px; }
 .btn.small { padding: 7px 11px; font-size: 12.5px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #06120c; }
+.btn.green { background: #2e9e4f; border-color: #2e9e4f; color: #04140a; }
+.btn.green:hover:not(:disabled) { filter: brightness(1.14); }
 .btn.ghost { background: transparent; }
 .btn.danger { color: var(--danger); border-color: #43302e; }
-.btn.fold { background: #3a2b2b; border-color: #4d3936; }
-.btn.call { background: var(--accent-dim); border-color: var(--accent); }
-.btn.raise { background: var(--gold); border-color: var(--gold); color: #1a1405; }
+.btn.fold { background: #c9302a; border-color: #e05248; color: #fff; }
+.btn.fold:hover:not(:disabled) { filter: brightness(1.12); }
+.btn.call { background: #d98a3a; border-color: #e0a253; color: #fff; }
+.btn.call:hover:not(:disabled) { filter: brightness(1.12); }
+.btn.raise { background: #2e9e4f; border-color: #35b359; color: #04140a; }
+.btn.raise:hover:not(:disabled) { filter: brightness(1.12); }
+.btn.raise.allin { background: #2ec4b6; border-color: #3ad6c8; color: #06201c; }
 .join-row .btn { width: auto; }
 
 /* ---------------------------------------------------------------- game top -- */
@@ -265,41 +271,104 @@ input:focus { border-color: var(--accent); }
   font-weight: 700;
   color: var(--gold);
   min-height: 22px;
+  text-align: center;
+}
+
+.pot-label {
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A chip token mid-flight: fixed to the viewport so getBoundingClientRect() of
+   the pot and seat line up with its origin/target, animated by client.js. */
+.fly-chip {
+  position: fixed;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffe9a8, #e0be6c 60%, #b98a2f);
+  border: 1px solid #a67c2e;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.5), inset 0 -1px 2px rgba(0, 0, 0, 0.3);
+  z-index: 40;
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
 /* ------------------------------------------------------------------ cards -- */
 
 .card {
+  position: relative;
   width: 64px;
   height: 90px;
   border-radius: 7px;
   background: #f6f4ef;
   color: #16181d;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   font-weight: 700;
   line-height: 1;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-  animation: deal 0.25s ease-out;
+  /* The deal slide is driven by FLIP: client.js plants a card at the deck and
+     transitions `transform` back to its seat. */
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.3, 1);
+  will-change: transform;
 }
-.card .rank { font-size: 24px; }
-.card .suit { font-size: 22px; margin-top: 2px; }
 .card.red { color: #c0392b; }
 .card.back {
   background: repeating-linear-gradient(45deg, #2b4c8c 0 6px, #23407a 6px 12px);
   border: 2px solid #16233f;
 }
 .card.small { width: 44px; height: 62px; border-radius: 5px; }
-.card.small .rank { font-size: 17px; }
-.card.small .suit { font-size: 15px; }
-.card.dim { opacity: 0.4; }
-.card.best { outline: 2px solid var(--gold); outline-offset: 1px; }
+.card.dim { opacity: 0.38; filter: grayscale(0.85); }
+.card.best {
+  outline: 3px solid #ffd83d;
+  outline-offset: 1px;
+  box-shadow: 0 0 14px rgba(255, 216, 61, 0.65);
+}
 
-@keyframes deal {
-  from { opacity: 0; transform: translateY(-12px) scale(0.9); }
-  to { opacity: 1; transform: none; }
+/* Corner indices: rank above suit, stacked like a real card. */
+.idx {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 15px;
+  line-height: 0.82;
+  letter-spacing: -0.02em;
+}
+.idx i { font-style: normal; font-size: 13px; }
+.idx-tl { top: 5px; left: 6px; }
+.idx-br { bottom: 5px; right: 6px; transform: rotate(180deg); }
+.card.small .idx { font-size: 11px; }
+.card.small .idx i { font-size: 10px; }
+.card.small .idx-tl { top: 3px; left: 3px; }
+.card.small .idx-br { bottom: 3px; right: 3px; }
+
+.center-pip {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 20px;
+}
+
+/* Pip layout — each pip is absolutely placed by client.js. */
+.pip {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-size: 15px;
+}
+
+/* Court cards: a big letter over a large suit, like a face card. */
+.court {
+  position: absolute;
+  top: 46%; left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 34px;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+.court-suit {
+  position: absolute;
+  bottom: 22%; left: 50%;
+  transform: translate(-50%, 50%);
+  font-size: 20px;
 }
 
 /* ------------------------------------------------------------------ seats -- */
@@ -319,12 +388,19 @@ input:focus { border-color: var(--accent); }
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 .seat.turn {
-  border-color: var(--gold);
-  box-shadow: 0 0 0 2px rgba(216, 178, 95, 0.28), 0 0 24px rgba(216, 178, 95, 0.2);
+  border-color: #3ec46b;
+  box-shadow: 0 0 0 2px rgba(62, 196, 107, 0.45), 0 0 26px rgba(62, 196, 107, 0.32);
 }
-.seat.folded { opacity: 0.42; }
+/* A folded seat reads as "no longer active" by fading its name and stack, but
+   the action badge (the red "Fold" oval) stays vivid until it fades out. */
+.seat.folded .seat-name,
+.seat.folded .seat-chips,
+.seat.folded .seat-hand { opacity: 0.45; }
 .seat.you .seat-name { color: var(--accent); }
-.seat.winner { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(62, 167, 107, 0.3); }
+.seat.winner {
+  border-color: #ffd83d;
+  box-shadow: 0 0 0 2px rgba(255, 216, 61, 0.55), 0 0 30px rgba(255, 216, 61, 0.35);
+}
 
 .seat-cards { display: flex; gap: 4px; justify-content: center; min-height: 62px; margin-bottom: 6px; }
 .seat-name {
@@ -334,7 +410,14 @@ input:focus { border-color: var(--accent); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.seat-chips { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.seat-chips {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  margin-top: 2px;
+}
 .seat-hand { font-size: 10.5px; color: var(--gold); margin-top: 3px; }
 
 .seat-badges { display: flex; gap: 4px; justify-content: center; margin-top: 5px; min-height: 17px; }
@@ -348,15 +431,37 @@ input:focus { border-color: var(--accent); }
   letter-spacing: 0.05em;
   font-weight: 700;
 }
-.badge.dealer { background: #f2f2f2; color: #111; }
 .badge.action { background: #33404f; color: #cfe0f0; }
 .badge.allin { background: var(--danger); color: #fff; }
+
+/* Colored ovals that announce each player's most recent action. Transient ones
+   fade out smoothly via the .leaving class; the all-in oval stays put. */
+.action-oval {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 10px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #fff;
+  transition: opacity 0.3s ease;
+}
+.action-oval.ov-raise { background: #2e9e4f; }
+.action-oval.ov-call { background: #e0a253; color: #3a2605; }
+.action-oval.ov-fold { background: #d93b30; }
+.action-oval.ov-allin { background: #2ec4b6; color: #06201c; }
+.action-oval.leaving { opacity: 0; }
 
 .seat-bet {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: -26px;
+  bottom: -40px;
   font-size: 12px;
   font-weight: 700;
   color: var(--gold);
@@ -366,16 +471,74 @@ input:focus { border-color: var(--accent); }
   white-space: nowrap;
 }
 
-/* Push each player's wager toward the middle of the table, whichever side
-   they're sitting on. Side a is already correct with the default. */
-.seat.side-c .seat-bet { bottom: auto; top: -26px; }
+/* Role markers (dealer coin + blind circles) sit in a single row on the felt,
+   just outside the seat and closer to the centre than the wager amount. */
+.seat-roles {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: -14px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 6;
+}
+
+/* Push each player's wager and role row toward the middle of the table,
+   whichever side they're sitting on. Side a is already correct by default. */
+.seat.side-c .seat-bet { bottom: auto; top: -40px; }
+.seat.side-c .seat-roles { bottom: auto; top: -14px; }
 .seat.side-b .seat-bet {
   bottom: auto; top: 50%; left: -8px;
+  transform: translate(-100%, -50%);
+}
+.seat.side-b .seat-roles {
+  bottom: auto; top: 30%; left: -8px;
   transform: translate(-100%, -50%);
 }
 .seat.side-d .seat-bet {
   bottom: auto; top: 50%; left: auto; right: -8px;
   transform: translate(100%, -50%);
+}
+.seat.side-d .seat-roles {
+  bottom: auto; top: 30%; left: auto; right: -8px;
+  transform: translate(100%, -50%);
+}
+
+/* Dealer button: a white coin with a bold D. */
+.dealer-coin {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: #16233a;
+  background: radial-gradient(circle at 34% 30%, #ffffff, #e6edf4 68%, #c3cfdb);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5), inset 0 -1px 2px rgba(0, 0, 0, 0.28);
+  border: 1px solid #aab8c8;
+  flex-shrink: 0;
+}
+
+/* Small blind / big blind: a white circle with a text label. */
+.blind-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #16233a;
+  background: radial-gradient(circle at 34% 30%, #ffffff, #e6edf4 68%, #c3cfdb);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5), inset 0 -1px 2px rgba(0, 0, 0, 0.28);
+  border: 1px solid #aab8c8;
 }
 
 /* ---------------------------------------------------------------- sidebar -- */
@@ -397,6 +560,61 @@ input:focus { border-color: var(--accent); }
 .results h3 { margin: 0 0 8px; font-size: 13px; color: var(--gold); }
 .results .row { font-size: 13px; margin-bottom: 6px; line-height: 1.4; }
 .results .amount { color: var(--accent); font-weight: 700; }
+
+.leaderboard {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.leaderboard h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+.leaderboard-rows { display: flex; flex-direction: column; gap: 4px; }
+
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 13px;
+  transition: transform 0.5s cubic-bezier(0.2, 0.9, 0.3, 1), background-color 0.3s;
+}
+.lb-row.you { background: rgba(46, 196, 182, 0.12); outline: 1px solid rgba(46, 196, 182, 0.35); }
+.lb-row.lb-up { background: rgba(62, 167, 107, 0.28); }
+.lb-row.lb-down { background: rgba(200, 80, 63, 0.22); }
+
+.lb-rank {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.lb-row:nth-child(1) .lb-rank { background: var(--gold); color: #241a05; }
+.lb-row:nth-child(2) .lb-rank { background: #b9c4d2; color: #1a232e; }
+.lb-row:nth-child(3) .lb-rank { background: #b07a4a; color: #241507; }
+
+.lb-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.lb-chips { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 700; }
 
 .log-panel {
   flex: 1;
@@ -444,6 +662,8 @@ input:focus { border-color: var(--accent); }
 .raise-row { display: flex; gap: 6px; }
 .raise-row input { width: 90px; text-align: center; font-weight: 700; }
 .chip-btn { padding: 8px 10px; font-size: 12px; }
+.chip-btn[data-fraction='max'] { background: #2ec4b6; border-color: #3ad6c8; color: #06201c; }
+.chip-btn[data-fraction='max']:hover:not(:disabled) { filter: brightness(1.12); }
 
 input[type='range'] { width: 100%; accent-color: var(--gold); }
 
