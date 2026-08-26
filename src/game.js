@@ -8,9 +8,9 @@ const CONFIG = {
   BASE_SMALL_BLIND: 10,
   BASE_BIG_BLIND: 20,
   MIN_PLAYERS: 2,
-  MAX_PLAYERS: 6,
+  MAX_PLAYERS: 10,
   TURN_SECONDS: 45,
-  SHOWDOWN_PAUSE_MS: 6000,
+  SHOWDOWN_PAUSE_MS: 10000,
   FOLD_WIN_PAUSE_MS: 3000,
   RUNOUT_DELAY_MS: 1300,
 };
@@ -33,6 +33,10 @@ class Player {
     this.handName = null;
 
     this.disconnected = false;
+    this.owner = false;       // ran /citra — gets the rainbow [OWNER] chat tag
+
+    this.spectator = false; // busted and dismissed the game-over overlay
+    this.busted = false;    // out of chips, waiting to become a spectator
   }
 
   get folded() {
@@ -60,7 +64,7 @@ class Room {
     // Blinds escalate on a schedule that depends on the size of the table:
     //   heads-up (2)    — every 10 hands
     //   3–4 players     — every 2 full rotations of the button
-    //   5–6 players     — every single rotation of the button
+    //   5–10 players    — every single rotation of the button
     // handsPerLevel is set from the number of funded players at level start so a
     // bust mid-level doesn't shorten the lap.
     this.blindLevel = 0;
@@ -72,6 +76,11 @@ class Room {
     this.log = [];
     this.results = []; // filled at the end of a hand for the summary panel
     this.finalPot = 0; // pot size at the moment it was awarded, for the summary
+
+    // Host-controlled moderation.
+    this.voteKickEnabled = false;
+    this.votes = new Map(); // targetId -> Set of voterIds
+    this.muted = new Set(); // muted player ids (can't send chat)
 
     // Production paces the board out over several seconds when everyone is all
     // in. Tests flip this off so the hand resolves synchronously.
@@ -104,17 +113,43 @@ class Room {
     const player = this.getPlayer(id);
     if (!player) return;
 
-    // Mid-hand we can't splice the array without shifting seat indexes out
-    // from under the dealer button, so fold them and clean up at hand end.
-    if (this.stage !== 'waiting' && this.stage !== 'showdown' && player.inHand) {
+    const midHand = this.stage !== 'waiting' && this.stage !== 'showdown';
+
+    if (midHand && player.inHand) {
+      // Still contesting the pot: fold them out and let the hand finish before
+      // their seat is removed. Splicing mid-hand would shift seat indexes out
+      // from under the dealer button and the current actor.
       player.disconnected = true;
       this.say(`${player.name} disconnected and was folded.`);
-      this.applyAction(player, 'fold', 0, { silent: true });
+      this.foldOut(player);
+      return;
+    }
+
+    if (midHand) {
+      // Already out of the hand (folded earlier / spectating), but the hand is
+      // still live: mark them gone and leave them in place until it ends.
+      // purgeDisconnected() runs at the next deal.
+      player.disconnected = true;
+      this.onUpdate();
       return;
     }
 
     player.disconnected = true;
     this.purgeDisconnected();
+  }
+
+  // Folds a player out of a live hand. Only advances the action if it was
+  // actually their turn, or if their fold leaves a single contender (in which
+  // case the hand is over). Otherwise the turn stays put — folding someone who
+  // wasn't about to act must not skip the player who was.
+  foldOut(player) {
+    player.inHand = false;
+    player.acted = true;
+    player.lastAction = 'fold';
+    const wasTurn = this.currentIndex >= 0 && this.players[this.currentIndex]?.id === player.id;
+    const contenders = this.players.filter((p) => p.inHand);
+    if (wasTurn || contenders.length <= 1) this.advance();
+    else this.onUpdate();
   }
 
   purgeDisconnected() {
@@ -159,7 +194,7 @@ class Room {
   updateBlindLevel(fundedCount) {
     if (this.handsPerLevel === 0) {
       // Heads-up: a flat 10 hands per level. Otherwise it's a number of full
-      // button rotations — two for 3–4 players, one for 5–6.
+      // button rotations — two for 3–4 players, one for 5–10.
       this.handsPerLevel =
         fundedCount === 2 ? 10 : fundedCount * (fundedCount <= 4 ? 2 : 1);
     }
@@ -550,6 +585,7 @@ class Room {
     }));
 
     this.clearContributions();
+    this.markBusted();
     this.onUpdate();
     this.scheduleNextHand(CONFIG.SHOWDOWN_PAUSE_MS);
   }
@@ -567,8 +603,28 @@ class Room {
     this.currentIndex = -1;
     this.deadline = null;
     this.clearContributions();
+    this.markBusted();
     this.onUpdate();
     this.scheduleNextHand(CONFIG.FOLD_WIN_PAUSE_MS);
+  }
+
+  // Once the payouts land, anyone still sitting on zero chips is out for good.
+  markBusted() {
+    for (const p of this.players) {
+      if (p.chips === 0 && !p.spectator) p.busted = true;
+    }
+  }
+
+  // A busted player who clicks "Okay" stays connected but gives up their seat.
+  makeSpectator(id) {
+    const p = this.getPlayer(id);
+    if (!p) return;
+    p.spectator = true;
+    p.busted = true;
+    p.dealtIn = false;
+    p.inHand = false;
+    this.say(`${p.name} is now spectating.`);
+    this.onUpdate();
   }
 
   // Once a pot is paid out the contributions must be zeroed, otherwise
@@ -615,7 +671,14 @@ class Room {
   }
 
   resetChips() {
-    for (const p of this.players) p.chips = CONFIG.START_CHIPS;
+    for (const p of this.players) {
+      p.chips = CONFIG.START_CHIPS;
+      p.spectator = false;
+      p.busted = false;
+    }
+    this.muted.clear();
+    this.voteKickEnabled = false;
+    this.votes.clear();
     this.handNumber = 0;
     // A fresh game starts at the base blinds again.
     this.blindLevel = 0;
@@ -623,6 +686,138 @@ class Room {
     this.handsPerLevel = 0;
     this.dealerIndex = -1;
     this.say(`Chips reset to ${CONFIG.START_CHIPS} · blinds back to ${this.smallBlind()}/${this.bigBlind()}.`);
+  }
+
+  /* -------------------------------------------------------- moderation --- */
+
+  seatedCount() {
+    return this.players.filter((p) => !p.spectator && !p.disconnected).length;
+  }
+
+  // A regular player needs every seated player except the target and one more
+  // to vote them off: 3 of 5, 4 of 6, 5 of 7. (2–4 players have no vote-kick
+  // at all — the host panel simply doesn't offer it. Kicking the host needs
+  // one vote more, computed in voteKick as seated - 1.)
+  voteKickThreshold(total) {
+    return total - 2;
+  }
+
+  setVoteKick(enabled) {
+    this.voteKickEnabled = Boolean(enabled);
+    this.votes.clear();
+    this.onUpdate();
+  }
+
+  // Records one vote and kicks the target once enough players have voted.
+  // Returns { ok, kickedId, error } — the caller emits 'kicked' to kickedId.
+  voteKick(voterId, targetId) {
+    if (!this.voteKickEnabled) return { ok: false, error: 'Vote kick is off.' };
+    if (this.seatedCount() < 5) return { ok: false, error: 'Vote kick needs at least 5 players.' };
+
+    const voter = this.getPlayer(voterId);
+    const target = this.getPlayer(targetId);
+    if (!voter || !target) return { ok: false, error: 'Player not found.' };
+    if (target.spectator || target.disconnected) {
+      return { ok: false, error: 'That player is not at the table.' };
+    }
+    if (targetId === voterId) return { ok: false, error: 'You cannot vote to kick yourself.' };
+
+    let voters = this.votes.get(targetId);
+    if (!voters) {
+      voters = new Set();
+      this.votes.set(targetId, voters);
+    }
+    if (voters.has(voterId)) return { ok: false, error: 'You already voted for that player.' };
+    voters.add(voterId);
+
+    const seated = this.seatedCount();
+    // Kicking the host takes every other player's vote; anyone else needs a
+    // simple majority (4 of 6, 3 of 5).
+    const threshold = targetId === this.hostId ? seated - 1 : this.voteKickThreshold(seated);
+
+    if (voters.size >= threshold) {
+      this.votes.clear();
+      this.kickPlayer(target.id);
+      return { ok: true, kickedId: target.id };
+    }
+
+    this.onUpdate();
+    return { ok: true, kickedId: null };
+  }
+
+  // Removes a player from the room entirely, folding them out of a live hand
+  // first so the seat can be spliced without corrupting the turn order.
+  kickPlayer(id) {
+    const player = this.getPlayer(id);
+    if (!player) return;
+
+    const midHand = this.stage !== 'waiting' && this.stage !== 'showdown';
+    const wasTurn = this.currentIndex >= 0 && this.players[this.currentIndex]?.id === id;
+
+    // Work out who should hold the action once the seat is gone: if it was the
+    // kicked player's turn it moves clockwise to the next live player, otherwise
+    // the current actor keeps the turn.
+    let nextActorId = null;
+    if (midHand) {
+      if (wasTurn) {
+        const next = this.nextIndex(this.currentIndex, (p) => p.inHand && !p.allIn);
+        nextActorId = next >= 0 ? this.players[next].id : null;
+      } else if (this.currentIndex >= 0) {
+        nextActorId = this.players[this.currentIndex].id;
+      }
+    }
+
+    player.inHand = false;
+    player.acted = true;
+    player.lastAction = 'fold';
+    player.disconnected = true;
+
+    this.say(`${player.name} has been vote kicked.`, { red: true });
+
+    const dealer = this.players[this.dealerIndex];
+    this.players = this.players.filter((p) => p.id !== id);
+    this.dealerIndex = dealer ? this.players.indexOf(dealer) : -1;
+
+    // If the host was just kicked, hand it to a random remaining player.
+    if (this.hostId === id) {
+      this.hostId = this.players.length
+        ? this.players[crypto.randomInt(0, this.players.length)].id
+        : null;
+      const newHost = this.getPlayer(this.hostId);
+      if (newHost) this.say(`${newHost.name} is now the host.`);
+    }
+
+    if (midHand) {
+      // The hand keeps going no matter how the chips are spread — all-in players
+      // (chips 0) are still contesting, so "fewer than 2 players with chips" must
+      // not be allowed to abort the hand here. The next-hand check happens later,
+      // in scheduleNextHand, once this hand has actually paid out.
+      const contenders = this.players.filter((p) => p.inHand);
+      if (contenders.length <= 1) {
+        this.awardUncontested(contenders[0]);
+        return;
+      }
+      const canAct = contenders.filter((p) => !p.allIn);
+      if (canAct.length === 0) {
+        this.nextStage(); // everyone left is all in — run the board out
+        return;
+      }
+      const idx = this.players.findIndex((p) => p.id === nextActorId);
+      this.beginTurn(idx >= 0 ? idx : 0);
+      return;
+    }
+
+    this.onUpdate();
+  }
+
+  setMuted(name, muted) {
+    const target = this.players.find(
+      (p) => p.name.toLowerCase() === String(name ?? '').trim().toLowerCase()
+    );
+    if (!target) return { ok: false, error: 'Player not found.' };
+    if (muted) this.muted.add(target.id);
+    else this.muted.delete(target.id);
+    return { ok: true, name: target.name };
   }
 
   /* ------------------------------------------------------------ timers --- */
@@ -681,8 +876,8 @@ class Room {
     return ordered;
   }
 
-  say(message) {
-    this.log.push(message);
+  say(message, { red = false } = {}) {
+    this.log.push({ text: message, red });
     if (this.log.length > 200) this.log.shift();
   }
 
@@ -707,6 +902,8 @@ class Room {
         allIn: p.allIn,
         dealtIn: p.dealtIn,
         disconnected: p.disconnected,
+        spectator: p.spectator,
+        busted: p.busted,
         lastAction: p.lastAction,
         handName: showdown ? p.handName : null,
         bestCards: showdown && p.evaluation ? p.evaluation.cards : null,
@@ -722,6 +919,13 @@ class Room {
         id: viewer.id,
         chips: viewer.chips,
         bet: viewer.bet,
+        spectator: viewer.spectator,
+        busted: viewer.busted,
+        isHost: viewer.id === this.hostId,
+        muted: this.muted.has(viewer.id),
+        votedFor: [...this.votes.entries()]
+          .filter(([, voters]) => voters.has(viewer.id))
+          .map(([targetId]) => targetId),
         isTurn: this.currentIndex >= 0 && this.players[this.currentIndex]?.id === viewer.id,
         toCall,
         canCheck: this.currentBet - viewer.bet <= 0,
@@ -759,6 +963,9 @@ class Room {
       log: this.log.slice(-40),
       players,
       you,
+      voteKickEnabled: this.voteKickEnabled,
+      seated: this.seatedCount(),
+      votes: Object.fromEntries([...this.votes].map(([targetId, voters]) => [targetId, voters.size])),
     };
   }
 }

@@ -31,6 +31,28 @@ let potTransferInterval = null;
 const SHOWDOWN_REVEAL_MS = 2000;
 const SPOTLIGHT_MS = 1700;
 
+// After a flop/turn/river is dealt, the action buttons stay hidden for a beat
+// so the card reveal can play out before the player is prompted to act.
+const STREET_ACTION_DELAY_MS = 1500;
+let streetShownAt = 0;
+let controlTimer = null;
+
+// Busted players see a game-over overlay; dismissing it drops them to spectator.
+let gameOverAcked = false;
+
+// Chat state: how many messages arrived while the panel was closed, and the
+// players the viewer has /ignore'd (matched by id after resolving the name).
+let unreadCount = 0;
+let unreadAnchor = null; // first unseen message, scrolled to when chat opens
+const ignored = new Set();
+
+// Whether the room code is currently hidden behind the eye toggle.
+let codeHidden = false;
+let lastCode = null;
+
+// Whether the viewer has flipped their own hole cards face-down for a peek.
+let holeHidden = false;
+
 const SUIT_SYMBOL = { s: '♠', h: '♥', d: '♦', c: '♣' };
 const RANK_LABEL = { T: '10' };
 
@@ -44,6 +66,13 @@ const inviteCode = (pathCode || queryCode || '').toUpperCase();
 if (inviteCode) $('codeInput').value = inviteCode;
 $('nameInput').value = localStorage.getItem('holdem:name') || '';
 $('nameInput').focus();
+
+// Vote-kick popup: shown once, on the lobby, right after being kicked back home.
+if (sessionStorage.getItem('holdem:voteKicked') === '1') {
+  sessionStorage.removeItem('holdem:voteKicked');
+  $('kickedModal').classList.remove('hidden');
+}
+$('kickedOk').onclick = () => $('kickedModal').classList.add('hidden');
 
 function currentName() {
   const name = $('nameInput').value.trim();
@@ -79,6 +108,7 @@ $('nameInput').addEventListener('keydown', (e) => {
 function onSeated(response) {
   if (!response?.ok) return showError(response?.error || 'Could not join that table.');
   myId = response.playerId;
+  lastCode = response.code;
   $('lobby').classList.add('hidden');
   $('game').classList.remove('hidden');
   $('roomCode').textContent = response.code;
@@ -96,6 +126,152 @@ $('copyBtn').onclick = async () => {
     prompt('Copy this link:', link);
   }
 };
+
+/* ------------------------------------------- room code + host panel UI -- */
+
+// Eye button: show/hide the room code (personal preference — the copy button
+// still copies the real code either way).
+$('eyeBtn').onclick = () => {
+  codeHidden = !codeHidden;
+  renderRoomCode();
+};
+
+function renderRoomCode() {
+  const el = $('roomCode');
+  el.textContent = codeHidden ? '••••' : state.code;
+  $('eyeBtn').querySelector('.eye-open').classList.toggle('hidden', codeHidden);
+  $('eyeBtn').querySelector('.eye-slash').classList.toggle('hidden', !codeHidden);
+  $('eyeBtn').setAttribute('aria-label', codeHidden ? 'Show room code' : 'Hide room code');
+  // Keep the URL bar in sync when the host cycles the code.
+  if (!codeHidden && state.code !== lastCode) {
+    lastCode = state.code;
+    history.replaceState({}, '', `/t/${state.code}`);
+  }
+}
+
+// Host panel (host only): vote-kick toggle + change room code.
+$('hostPanelBtn').onclick = () => toggleDropdown('hostPanel');
+$('voteKickBtn').onclick = () => {
+  renderVoteOptions();
+  toggleDropdown('voteKickPanel');
+};
+$('voteKickToggle').onclick = () => {
+  socket.emit('setVoteKick', { enabled: !state.voteKickEnabled });
+};
+$('cycleCodeBtn').onclick = () => {
+  socket.emit('cycleCode');
+  closeDropdowns();
+};
+$('giveHostBtn').onclick = () => {
+  renderGiveHostOptions();
+  $('giveHostOptions').classList.toggle('hidden');
+};
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.dropdown-anchor')) closeDropdowns();
+});
+
+function toggleDropdown(id) {
+  const panel = $(id);
+  const wasOpen = !panel.classList.contains('hidden');
+  closeDropdowns();
+  if (!wasOpen) panel.classList.remove('hidden');
+}
+
+function closeDropdowns() {
+  $('hostPanel').classList.add('hidden');
+  $('voteKickPanel').classList.add('hidden');
+  $('giveHostOptions').classList.add('hidden');
+}
+
+function renderHostUi() {
+  const isHost = state.hostId === myId;
+  const seatedViewer = Boolean(state.you && !state.you.spectator);
+  const canVoteKick = state.seated >= 5;
+
+  $('hostPanelBtn').classList.toggle('hidden', !isHost);
+  if (!isHost) $('hostPanel').classList.add('hidden');
+
+  $('voteKickToggleRow').classList.toggle('hidden', !canVoteKick);
+  $('voteKickToggle').setAttribute('aria-checked', String(state.voteKickEnabled));
+
+  const showVoteBtn = state.voteKickEnabled && canVoteKick && seatedViewer;
+  $('voteKickBtn').classList.toggle('hidden', !showVoteBtn);
+  if (!showVoteBtn) $('voteKickPanel').classList.add('hidden');
+}
+
+function renderVoteOptions() {
+  const box = $('voteKickOptions');
+  box.innerHTML = '';
+
+  const votedFor = state.you?.votedFor || [];
+  const candidates = state.players.filter(
+    (p) => !p.spectator && !p.disconnected && p.id !== myId
+  );
+  if (!candidates.length) {
+    const empty = document.createElement('div');
+    empty.className = 'vote-empty';
+    empty.textContent = 'No one else at the table.';
+    box.appendChild(empty);
+    return;
+  }
+
+  const total = state.seated;
+  for (const p of candidates) {
+    const btn = document.createElement('button');
+    btn.className = 'vote-option';
+    const isHostTarget = p.id === state.hostId;
+    const threshold = isHostTarget ? total - 1 : total - 2;
+    const count = state.votes?.[p.id] || 0;
+    const didVote = votedFor.includes(p.id);
+    btn.disabled = didVote;
+    btn.innerHTML =
+      `<span class="vote-name">${escapeHtml(p.name)}${isHostTarget ? ' (host)' : ''}</span>` +
+      (didVote
+        ? `<span class="vote-done">Voted</span>`
+        : `<span class="vote-count">${count}/${threshold}</span>`);
+    btn.onclick = () => {
+      socket.emit('voteKick', { targetId: p.id });
+      closeDropdowns();
+    };
+    box.appendChild(btn);
+  }
+}
+
+// Host-only: list the other seated players so the host can hand the crown over.
+function renderGiveHostOptions() {
+  const box = $('giveHostOptions');
+  box.innerHTML = '';
+
+  const candidates = state.players.filter(
+    (p) => !p.spectator && !p.disconnected && p.id !== myId
+  );
+  if (!candidates.length) {
+    const empty = document.createElement('div');
+    empty.className = 'vote-empty';
+    empty.textContent = 'No one else at the table.';
+    box.appendChild(empty);
+    return;
+  }
+
+  for (const p of candidates) {
+    const btn = document.createElement('button');
+    btn.className = 'vote-option';
+    btn.innerHTML = `<span class="vote-name">${escapeHtml(p.name)}</span>`;
+    btn.onclick = () => {
+      socket.emit('giveHost', { targetId: p.id });
+      closeDropdowns();
+    };
+    box.appendChild(btn);
+  }
+}
+
+socket.on('kicked', () => {
+  // Land back on the lobby and pop the black "You got vote kicked" dialog there,
+  // rather than showing a transient toast that's gone before the reload.
+  sessionStorage.setItem('holdem:voteKicked', '1');
+  location.href = '/';
+});
 
 /* --------------------------------------------------------- leave confirm -- */
 
@@ -159,6 +335,168 @@ socket.on('disconnect', () => {
   toast('Lost connection to the server.');
   disableActions();
 });
+
+/* ------------------------------------------------------------------- chat -- */
+
+function openChat() {
+  $('chatPanel').classList.remove('hidden');
+  clearUnread();
+  $('chatInput').focus();
+
+  // Jump to the first message you haven't seen yet; otherwise stick to the bottom.
+  const box = $('chatMessages');
+  if (unreadAnchor) {
+    unreadAnchor.scrollIntoView({ block: 'start' });
+    unreadAnchor = null;
+  } else {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+function closeChat() {
+  $('chatPanel').classList.add('hidden');
+}
+$('chatToggle').onclick = () => {
+  if ($('chatPanel').classList.contains('hidden')) openChat();
+  else closeChat();
+};
+$('chatClose').onclick = closeChat;
+
+// Slash opens the chat box for quick commands (e.g. /ignore), unless the user
+// is already typing in some other field.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/') return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+  e.preventDefault();
+  openChat(); // focus the box ready to type, but don't insert a literal slash
+});
+
+function sendChat(text) {
+  const clean = text.trim();
+  if (!clean) return;
+  if (clean.startsWith('/')) {
+    handleCommand(clean);
+    return;
+  }
+  socket.emit('chat', { text: clean });
+}
+
+// Slash commands: /ignore & /unignore are local to the viewer; /mute & /unmute
+// are host-only and go to the server. Anything unknown is sent as a message.
+function handleCommand(raw) {
+  const parts = raw.slice(1).split(/\s+/);
+  const cmd = (parts[0] || '').toLowerCase();
+  const arg = parts.slice(1).join(' ').trim();
+
+  if (cmd === 'ignore' || cmd === 'unignore') {
+    setIgnored(arg, cmd === 'ignore');
+  } else if (cmd === 'mute' || cmd === 'unmute') {
+    socket.emit(cmd, { name: arg });
+  } else if (cmd === 'citra') {
+    socket.emit('citra'); // silent: flags the caller as owner, no chat or notice
+  } else {
+    socket.emit('chat', { text: raw });
+  }
+}
+
+function setIgnored(name, on) {
+  const target = resolvePlayer(name);
+  if (!target) return systemChat('Player not found.');
+  if (on) ignored.add(target.id);
+  else ignored.delete(target.id);
+  systemChat(`You are now ${on ? 'ignoring' : 'no longer ignoring'} ${target.name}.`);
+}
+
+// Finds a player in the room by (case-insensitive) name.
+function resolvePlayer(name) {
+  const needle = String(name ?? '').trim().toLowerCase();
+  if (!needle || !state) return null;
+  return state.players.find((p) => p.name.toLowerCase() === needle) || null;
+}
+
+$('chatInput').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const text = $('chatInput').value;
+  $('chatInput').value = '';
+  sendChat(text);
+});
+
+socket.on('chat', (msg) => {
+  if (msg.system) {
+    systemChat(msg.text);
+    noteUnread();
+    return;
+  }
+  if (ignored.has(msg.id)) return;
+  addChatMessage(msg.id, msg.name, msg.text, msg.owner);
+});
+
+function addChatMessage(id, name, text, owner = false) {
+  const box = $('chatMessages');
+  const row = document.createElement('div');
+  row.className = 'chat-msg' + (id === myId ? ' mine' : '');
+  row.innerHTML =
+    (owner ? '<span class="owner-tag">[OWNER]</span> ' : '') +
+    `<span class="chat-name">${escapeHtml(name)}</span>` +
+    `<span class="chat-text">${escapeHtml(text)}</span>`;
+  box.appendChild(row);
+  const closed = $('chatPanel').classList.contains('hidden');
+  if (closed) {
+    // Don't auto-scroll while the panel is hidden; remember where the unread
+    // block begins so openChat() can jump there instead of to the newest line.
+    if (id !== myId && !unreadAnchor) unreadAnchor = row;
+  } else {
+    box.scrollTop = box.scrollHeight;
+  }
+  if (id !== myId) noteUnread();
+}
+
+// Gray, italic, centred line for system events (mute/unmute, ignore notices).
+function systemChat(text) {
+  const box = $('chatMessages');
+  const row = document.createElement('div');
+  row.className = 'chat-msg system';
+  row.textContent = text;
+  box.appendChild(row);
+  box.scrollTop = box.scrollHeight;
+}
+
+// Counts messages that arrive while the chat panel is closed.
+function noteUnread() {
+  if ($('chatPanel').classList.contains('hidden')) {
+    unreadCount++;
+    renderUnread();
+  }
+}
+
+function clearUnread() {
+  unreadCount = 0;
+  renderUnread();
+}
+
+function renderUnread() {
+  const badge = $('chatBadge');
+  if (unreadCount > 0) {
+    badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+/* ----------------------------------------------------- game over (bust) -- */
+
+$('gameOverOk').onclick = () => {
+  gameOverAcked = true;
+  $('gameOver').classList.add('hidden');
+  socket.emit('spectate');
+};
+
+function renderGameOver() {
+  const you = state.you;
+  const busted = you && you.busted && !you.spectator;
+  $('gameOver').classList.toggle('hidden', !(busted && !gameOverAcked));
+}
 
 // Realistic card faces: corner index in two corners plus the suit pips laid out
 // like a physical deck. Rank is left-aligned for letter cards, centred for
@@ -225,7 +563,7 @@ function cardEl(code, { small = false, highlight = false, dim = false } = {}) {
 function render(prev) {
   if (!state) return;
 
-  $('roomCode').textContent = state.code;
+  renderRoomCode();
 
   const bits = [];
   if (state.handNumber) bits.push(`Hand #${state.handNumber}`);
@@ -248,6 +586,8 @@ function render(prev) {
     handActionNumber = state.handNumber;
     handActionById.clear();
     foldShownAt.clear();
+    // A new deal always starts face-up so the player sees their fresh cards.
+    holeHidden = false;
   }
 
   // The showdown highlight/spotlight and pot-transfer only make sense within a
@@ -255,6 +595,21 @@ function render(prev) {
   if (state.handNumber !== showdownHand) {
     showdownHand = state.handNumber;
     resetShowdownState();
+  }
+
+  // A freshly dealt street holds the action buttons back for a beat so the card
+  // reveal can play out before the player is asked to act.
+  const newStreet =
+    state.stage === 'flop' && prev?.stage === 'preflop' ||
+    state.stage === 'turn' && prev?.stage === 'flop' ||
+    state.stage === 'river' && prev?.stage === 'turn';
+  if (newStreet) {
+    streetShownAt = Date.now();
+    // Action circles clear the moment a new street starts dealing, so last
+    // street's Raise/Call/Check ovals don't linger over the fresh cards.
+    handActionById.clear();
+    if (controlTimer) clearTimeout(controlTimer);
+    controlTimer = setTimeout(() => { if (state) renderControls(); }, STREET_ACTION_DELAY_MS);
   }
 
   renderBoard();
@@ -265,6 +620,8 @@ function render(prev) {
   renderLog();
   renderControls();
   renderTimer();
+  renderGameOver();
+  renderHostUi();
 
   // Deal the new cards last, once every element is in its final position, so
   // the FLIP measurement sees the correct geometry.
@@ -495,6 +852,10 @@ const SEAT_LAYOUTS = {
   4: ['a', 'b', 'c', 'd'],
   5: ['a', 'a', 'b', 'c', 'd'],
   6: ['a', 'a', 'b', 'c', 'c', 'd'],
+  7: ['a', 'a', 'b', 'c', 'c', 'd', 'd'],
+  8: ['a', 'a', 'b', 'b', 'c', 'c', 'd', 'd'],
+  9: ['a', 'a', 'a', 'b', 'b', 'c', 'c', 'd', 'd'],
+  10: ['a', 'a', 'a', 'b', 'b', 'c', 'c', 'c', 'd', 'd'],
 };
 
 // One player on a side sits at its midpoint; two are evenly spaced (1/3, 2/3).
@@ -521,7 +882,9 @@ function renderSeats() {
   const container = $('seats');
   container.innerHTML = '';
 
-  const players = state.players;
+  // Spectators keep watching but no longer have a seat on the table; players
+  // who left (disconnected) are dropped from the layout entirely.
+  const players = state.players.filter((p) => !p.spectator && !p.disconnected);
   const count = players.length;
   if (!count) return;
 
@@ -549,12 +912,21 @@ function renderSeats() {
     if (player.folded) seat.classList.add('folded');
     if (player.id === spotlightId) seat.classList.add('winner');
 
+    const isMe = player.id === myId;
     const cards = document.createElement('div');
     cards.className = 'seat-cards';
+    if (isMe) {
+      // Clicking your own cards peeks at them (flip face-down) or reveals them.
+      cards.classList.add('peekable');
+      cards.title = 'Click to peek / hide';
+      cards.addEventListener('click', toggleHoleCards);
+    }
     const isSpotlit = player.id === spotlightId;
     const grayed = state.stage === 'showdown' && showdownPhase === 'spotlight' && !isSpotlit;
+    const hideMine = isMe && holeHidden && state.stage !== 'showdown';
     for (const card of player.hole) {
-      cards.appendChild(cardEl(card, { small: true, highlight: isSpotlit && winning.has(card), dim: grayed }));
+      const code = hideMine ? 'back' : card;
+      cards.appendChild(cardEl(code, { small: true, highlight: isSpotlit && winning.has(card), dim: grayed }));
     }
     seat.appendChild(cards);
 
@@ -617,7 +989,6 @@ function renderSeats() {
       badges.appendChild(oval);
     }
 
-    if (player.disconnected) badges.appendChild(badge('away', ''));
     seat.appendChild(badges);
 
     // Role markers sit on the felt just outside the seat: a white "D" coin for
@@ -645,13 +1016,6 @@ function renderSeats() {
 
     container.appendChild(seat);
   });
-}
-
-function badge(text, variant) {
-  const el = document.createElement('span');
-  el.className = 'badge' + (variant ? ` ${variant}` : '');
-  el.textContent = text;
-  return el;
 }
 
 // Maps a server lastAction to a colored action oval. Blinds are ambient state,
@@ -690,7 +1054,8 @@ function roleTag(text) {
 
 function renderLeaderboard() {
   const container = $('leaderboardRows');
-  const ranked = [...state.players]
+  const ranked = state.players
+    .filter((p) => !p.spectator && !p.disconnected)
     .map((p) => ({ id: p.id, name: p.name, chips: p.chips }))
     .sort((a, b) => b.chips - a.chips);
 
@@ -756,10 +1121,12 @@ function renderResults() {
 function renderLog() {
   const box = $('log');
   box.innerHTML = '';
-  for (const line of state.log) {
+  for (const entry of state.log) {
     const row = document.createElement('div');
-    if (line.startsWith('---')) row.className = 'divider-line';
-    row.textContent = line;
+    const text = entry?.text ?? entry;
+    if (entry?.red) row.className = 'log-red';
+    else if (text.startsWith('---')) row.className = 'divider-line';
+    row.textContent = text;
     box.appendChild(row);
   }
   box.scrollTop = box.scrollHeight;
@@ -774,19 +1141,22 @@ function renderControls() {
   $('startBtn').disabled = state.players.filter((p) => p.chips > 0).length < 2;
 
   const myTurn = Boolean(you?.isTurn);
-  $('actions').classList.toggle('hidden', !myTurn);
+  const streetGate = state.stage === 'flop' || state.stage === 'turn' || state.stage === 'river';
+  const gated = streetGate && Date.now() - streetShownAt < STREET_ACTION_DELAY_MS;
+  const showActions = myTurn && !gated;
+  $('actions').classList.toggle('hidden', !showActions);
 
   let note = '';
   if (waiting && !isHost) note = 'Waiting for the host to start the hand…';
   else if (waiting && isHost && state.players.length < 2) note = 'Share the room code — you need one more player.';
-  else if (!waiting && !myTurn) {
+  else if (!waiting && !showActions) {
     const turnPlayer = state.players.find((p) => p.id === state.turnId);
-    note = turnPlayer ? `Waiting on ${turnPlayer.name}…` : '';
+    note = gated ? 'Dealing…' : turnPlayer ? `Waiting on ${turnPlayer.name}…` : '';
   }
   $('waitingNote').textContent = note;
   $('waitingNote').classList.toggle('hidden', !note);
 
-  if (!myTurn) return;
+  if (!showActions) return;
 
   $('callBtn').textContent = you.canCheck ? 'Check' : `Call ${you.toCall.toLocaleString()}`;
   $('callBtn').disabled = false;
@@ -867,6 +1237,39 @@ function renderCardFace(el, code) {
   el.innerHTML = fresh.innerHTML;
 }
 
+// Click your own hole cards to peek (flip them face-down) or reveal them again.
+// The flip animates in place by collapsing to the edge, swapping the face, then
+// expanding back — the same trick scheduleFlipOver uses for community cards.
+function toggleHoleCards() {
+  if (!state) return;
+  if (state.stage === 'showdown') return; // revealed cards stay face-up at showdown
+  holeHidden = !holeHidden;
+
+  const seat = document.querySelector(`.seat[data-id="${myId}"]`);
+  const els = seat ? [...seat.querySelectorAll('.seat-cards .card')] : [];
+  const mine = state.players.find((p) => p.id === myId);
+  if (!els.length || !mine) {
+    renderSeats();
+    return;
+  }
+
+  els.forEach((el, i) => {
+    const code = holeHidden ? 'back' : mine.hole[i];
+    el.style.transition = 'transform 150ms ease-in';
+    el.style.transform = 'scaleX(0.001)';
+    setTimeout(() => {
+      renderCardFace(el, code);
+      el.style.transition = 'transform 150ms ease-out';
+      void el.getBoundingClientRect(); // commit the collapse before expanding
+      el.style.transform = 'scaleX(1)';
+      setTimeout(() => {
+        el.style.transition = '';
+        el.style.transform = '';
+      }, 160);
+    }, 160);
+  });
+}
+
 // Flips one face-down community card over: collapse to its edge, swap in the
 // face, then expand back out. Runs `delay` ms after the street is dealt.
 function scheduleFlipOver(el, code, index, delay) {
@@ -874,17 +1277,20 @@ function scheduleFlipOver(el, code, index, delay) {
     el.style.transitionDelay = '';
     el.style.transition = 'transform 150ms ease-in';
     el.style.transform = 'scaleX(0.001)';
-    el.addEventListener('transitionend', function onCollapse() {
-      el.removeEventListener('transitionend', onCollapse);
+    // Swap the face and expand on a plain timer — never rely on transitionend
+    // or requestAnimationFrame here. Either can be dropped or throttled and
+    // leave a card stuck at scaleX(0) (i.e. invisible).
+    setTimeout(() => {
       renderCardFace(el, code);
       revealedCount = Math.max(revealedCount, index + 1);
       el.style.transition = 'transform 150ms ease-out';
-      requestAnimationFrame(() => { el.style.transform = 'scaleX(1)'; });
-      el.addEventListener('transitionend', () => {
+      void el.getBoundingClientRect(); // commit the collapse before expanding
+      el.style.transform = 'scaleX(1)';
+      setTimeout(() => {
         el.style.transition = '';
         el.style.transform = '';
-      }, { once: true });
-    });
+      }, 160);
+    }, 160);
   }, delay);
 }
 
@@ -919,12 +1325,14 @@ function animateDeal(prev) {
     //    eased straight to 'none' and nothing ever moved.
     void el.getBoundingClientRect();
 
-    // 3. Re-enable the transition and let it run back to the seat.
+    // 3. Re-enable the transition and let it run back to the seat. A second
+    //    reflow commits the transition property, so the transform below animates
+    //    (requestAnimationFrame pauses in background tabs and would strand the
+    //    card at the deck).
     el.style.transition = '';
     el.style.transitionDelay = `${delay}ms`;
-    requestAnimationFrame(() => {
-      el.style.transform = '';
-    });
+    void el.getBoundingClientRect();
+    el.style.transform = '';
     el.addEventListener(
       'transitionend',
       () => { el.style.transitionDelay = ''; },
@@ -1001,9 +1409,11 @@ let toastHandle = null;
 function toast(message) {
   const el = $('toast');
   el.textContent = message;
-  el.classList.add('show');
+  el.className = 'toast show';
   clearTimeout(toastHandle);
-  toastHandle = setTimeout(() => el.classList.remove('show'), 2600);
+  toastHandle = setTimeout(() => {
+    el.className = 'toast';
+  }, 2600);
 }
 
 function escapeHtml(value) {

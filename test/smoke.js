@@ -190,11 +190,11 @@ check('everyone starts with 2000 chips', () => {
   room.clearTimers();
 });
 
-check('table is capped at 6 players', () => {
-  const room = freshRoom(6);
-  const overflow = room.addPlayer('p6', 'P6');
-  assert.strictEqual(overflow.ok, false, 'a 7th player was allowed to sit');
-  assert.match(overflow.error, /6 players max/);
+check('table is capped at 10 players', () => {
+  const room = freshRoom(10);
+  const overflow = room.addPlayer('p10', 'P10');
+  assert.strictEqual(overflow.ok, false, 'an 11th player was allowed to sit');
+  assert.match(overflow.error, /10 players max/);
   room.clearTimers();
 });
 
@@ -452,6 +452,39 @@ check('each re-raise doubles the minimum raise (20 → 40 → 80)', () => {
   const r2 = room.handleAction(second, 'raise', 80);
   assert.ok(r2.ok, `re-raise to 80 rejected: ${r2.error}`);
   assert.strictEqual(room.minRaise, 80, `minRaise should double to 80, got ${room.minRaise}`);
+  room.clearTimers();
+});
+
+check('post-flop betting starts at the big blind and re-raises double (20/40)', () => {
+  const room = freshRoom(3);
+  room.blindLevel = 1; // 20/40 blinds
+  room.startHand();
+
+  // Check the hand down to the flop (everyone checks/calls).
+  let guard = 0;
+  while (room.stage !== 'flop' && room.stage !== 'showdown' && guard++ < 40) {
+    const seat = room.players[room.currentIndex];
+    const view = room.getStateFor(seat.id).you;
+    const result = room.handleAction(seat.id, view.canCheck ? 'check' : 'call');
+    assert.ok(result.ok, `rejected a legal action: ${result.error}`);
+  }
+  assert.strictEqual(room.stage, 'flop', 'hand did not reach the flop');
+
+  // The opening bet must be at least the big blind (40).
+  const opener = room.players[room.currentIndex].id;
+  assert.strictEqual(room.handleAction(opener, 'raise', 20).ok, false,
+    'opening bet below the big blind was accepted');
+  assert.ok(room.handleAction(opener, 'raise', 40).ok, 'opening bet of 40 rejected');
+
+  // The next raise doubles the 40 increment to an 80 minimum (raise to 120).
+  const second = room.players[room.currentIndex].id;
+  assert.strictEqual(room.handleAction(second, 'raise', 100).ok, false,
+    'a re-raise below 120 was accepted');
+  assert.ok(room.handleAction(second, 'raise', 120).ok, 're-raise to 120 rejected');
+
+  // And the next minimum is a 160 increment (raise to 280).
+  const third = room.players[room.currentIndex].id;
+  assert.ok(room.handleAction(third, 'raise', 280).ok, 're-raise to 280 rejected');
   room.clearTimers();
 });
 

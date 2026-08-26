@@ -63,6 +63,28 @@ function cleanUp(room) {
   }
 }
 
+// Rotates a room to a fresh code (keeps kicked players from rejoining) and
+// migrates every connected socket to the new socket.io room.
+function cycleRoomCode(room) {
+  const oldCode = room.code;
+  const newCode = makeCode();
+  room.code = newCode;
+  rooms.delete(oldCode);
+  rooms.set(newCode, room);
+
+  const members = io.sockets.adapter.rooms.get(oldCode);
+  if (members) {
+    for (const sid of members) {
+      const s = io.sockets.sockets.get(sid);
+      if (!s) continue;
+      s.leave(oldCode);
+      s.join(newCode);
+      s.data.roomCode = newCode;
+    }
+  }
+  return newCode;
+}
+
 function cleanName(raw) {
   const name = String(raw ?? '').trim().slice(0, 14);
   return name || 'Player';
@@ -72,9 +94,11 @@ function cleanName(raw) {
 
 io.on('connection', (socket) => {
   // socket.id doubles as the player id; a socket is only ever in one room.
-  let currentCode = null;
+  // The room code lives on the socket's data so a host can rotate it and
+  // every connected client follows automatically (see cycleRoomCode).
+  socket.data.roomCode = null;
 
-  const roomOf = () => (currentCode ? rooms.get(currentCode) : null);
+  const roomOf = () => (socket.data.roomCode ? rooms.get(socket.data.roomCode) : null);
 
   function seat(room, name, respond) {
     const result = room.addPlayer(socket.id, cleanName(name));
@@ -82,7 +106,7 @@ io.on('connection', (socket) => {
       respond({ ok: false, error: result.error });
       return false;
     }
-    currentCode = room.code;
+    socket.data.roomCode = room.code;
     socket.join(room.code);
     respond({ ok: true, code: room.code, playerId: socket.id });
     broadcast(room);
@@ -141,12 +165,108 @@ io.on('connection', (socket) => {
     // the same tick would wipe the client's card-deal and flip animations.
   });
 
+  socket.on('chat', ({ text } = {}) => {
+    const room = roomOf();
+    if (!room) return;
+    const player = room.getPlayer(socket.id);
+    if (!player) return;
+    if (room.muted.has(socket.id)) return socket.emit('notice', 'You are muted.');
+    const clean = String(text ?? '').trim().slice(0, 200);
+    if (!clean) return;
+    io.to(room.code).emit('chat', { id: socket.id, name: player.name, text: clean, owner: player.owner });
+  });
+
+  // /citra — a silent easter egg. No message, no notice; it just flags the
+  // player as an owner so their name carries the rainbow [OWNER] tag in chat.
+  socket.on('citra', () => {
+    const room = roomOf();
+    if (!room) return;
+    const player = room.getPlayer(socket.id);
+    if (!player) return;
+    player.owner = true;
+  });
+
+  // Host moderation: mute/unmute a player. Broadcast as a gray system message.
+  socket.on('mute', ({ name } = {}) => {
+    const room = roomOf();
+    if (!room) return;
+    if (room.hostId !== socket.id) return socket.emit('notice', 'Only the host can mute players.');
+    const result = room.setMuted(name, true);
+    if (!result.ok) return socket.emit('notice', result.error);
+    io.to(room.code).emit('chat', { system: true, text: `${result.name} has been muted.` });
+  });
+
+  socket.on('unmute', ({ name } = {}) => {
+    const room = roomOf();
+    if (!room) return;
+    if (room.hostId !== socket.id) return socket.emit('notice', 'Only the host can unmute players.');
+    const result = room.setMuted(name, false);
+    if (!result.ok) return socket.emit('notice', result.error);
+    io.to(room.code).emit('chat', { system: true, text: `${result.name} has been unmuted.` });
+  });
+
+  // Host toggles vote kick on/off; anyone can cast a vote once enabled.
+  socket.on('setVoteKick', ({ enabled } = {}) => {
+    const room = roomOf();
+    if (!room) return;
+    if (room.hostId !== socket.id) return socket.emit('notice', 'Only the host can toggle vote kick.');
+    room.setVoteKick(Boolean(enabled));
+  });
+
+  socket.on('voteKick', ({ targetId } = {}) => {
+    const room = roomOf();
+    if (!room) return;
+    const result = room.voteKick(socket.id, targetId);
+    if (!result.ok) return socket.emit('notice', result.error);
+    if (result.kickedId) {
+      const kickedSocket = io.sockets.sockets.get(result.kickedId);
+      if (kickedSocket) {
+        kickedSocket.leave(room.code);
+        kickedSocket.data.roomCode = null;
+        kickedSocket.emit('kicked', { reason: 'vote kicked' });
+      }
+      cleanUp(room);
+    }
+  });
+
+  // Host rotates the room code so a kicked player can't rejoin with the old one.
+  socket.on('cycleCode', () => {
+    const room = roomOf();
+    if (!room) return;
+    if (room.hostId !== socket.id) return socket.emit('notice', 'Only the host can change the room code.');
+    cycleRoomCode(room);
+    room.say('The room code was changed.');
+    broadcast(room);
+  });
+
+  // Host hands the crown to another seated player.
+  socket.on('giveHost', ({ targetId } = {}) => {
+    const room = roomOf();
+    if (!room) return;
+    if (room.hostId !== socket.id) return socket.emit('notice', 'Only the host can give host.');
+    const target = room.getPlayer(targetId);
+    if (!target) return socket.emit('notice', 'Player not found.');
+    if (target.disconnected || target.spectator) {
+      return socket.emit('notice', 'That player is not at the table.');
+    }
+    room.hostId = targetId;
+    room.say(`${target.name} is now the host.`);
+    broadcast(room);
+  });
+
+  // A busted player dismisses the game-over overlay and drops to spectator.
+  socket.on('spectate', () => {
+    const room = roomOf();
+    if (!room) return;
+    room.makeSpectator(socket.id);
+  });
+
   socket.on('leaveRoom', () => {
     const room = roomOf();
     if (!room) return;
     room.removePlayer(socket.id);
     socket.leave(room.code);
-    currentCode = null;
+    socket.data.roomCode = null;
     broadcast(room);
     cleanUp(room);
   });

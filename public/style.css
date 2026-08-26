@@ -403,6 +403,7 @@ input:focus { border-color: var(--accent); }
 }
 
 .seat-cards { display: flex; gap: 4px; justify-content: center; min-height: 62px; margin-bottom: 6px; }
+.seat-cards.peekable { cursor: pointer; }
 .seat-name {
   font-size: 13px;
   font-weight: 700;
@@ -461,14 +462,18 @@ input:focus { border-color: var(--accent); }
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: -40px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--gold);
-  background: rgba(0, 0, 0, 0.55);
-  padding: 2px 8px;
-  border-radius: 20px;
+  bottom: -46px;
+  font-size: 16px;
+  font-weight: 800;
+  color: #ffe9a8;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(224, 190, 108, 0.55);
+  padding: 3px 12px;
+  border-radius: 999px;
   white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Role markers (dealer coin + blind circles) sit in a single row on the felt,
@@ -486,7 +491,7 @@ input:focus { border-color: var(--accent); }
 
 /* Push each player's wager and role row toward the middle of the table,
    whichever side they're sitting on. Side a is already correct by default. */
-.seat.side-c .seat-bet { bottom: auto; top: -40px; }
+.seat.side-c .seat-bet { bottom: auto; top: -46px; }
 .seat.side-c .seat-roles { bottom: auto; top: -14px; }
 .seat.side-b .seat-bet {
   bottom: auto; top: 50%; left: -8px;
@@ -752,6 +757,50 @@ input[type='range'] { width: 100%; accent-color: var(--gold); }
 }
 .btn-text:hover { color: #14202e; text-decoration: underline; }
 
+/* Vote-kicked popup: a black rectangle with white text and a blue "Okay". */
+.kicked-modal {
+  background: #000;
+  border: 1px solid #333;
+}
+.kicked-modal p {
+  margin: 0 0 22px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+.btn-blue-solid {
+  width: 100%;
+  padding: 13px;
+  border: none;
+  border-radius: 10px;
+  background: #2f6fed;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.12s, transform 0.06s;
+}
+.btn-blue-solid:hover { background: #2459c4; }
+.btn-blue-solid:active { transform: translateY(1px); }
+
+/* Rainbow [OWNER] role tag rendered before an owner's chat name. */
+.owner-tag {
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: linear-gradient(90deg, #ff5c5c, #ffb347, #ffe14d, #5cd65c, #4da6ff, #b06cf0, #ff5c5c);
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: owner-rainbow 3s linear infinite;
+}
+@keyframes owner-rainbow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 300% 50%; }
+}
+
 @keyframes fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -780,6 +829,122 @@ input[type='range'] { width: 100%; accent-color: var(--gold); }
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+/* ------------------------------------------------------------------ chat -- */
+
+.chat-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 0.12s, transform 0.06s;
+}
+.chat-toggle:hover { filter: brightness(1.2); }
+.chat-toggle:active { transform: translateY(1px); }
+
+.chat-panel {
+  position: fixed;
+  top: 62px;
+  left: 12px;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  z-index: 60;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.chat-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.chat-close:hover { color: var(--text); }
+.chat-messages {
+  flex: 1;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-msg { font-size: 13px; line-height: 1.4; }
+.chat-name { font-weight: 700; color: var(--accent); margin-right: 6px; }
+.chat-msg.mine .chat-name { color: var(--gold); }
+.chat-text { color: var(--text); word-break: break-word; }
+.chat-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+  outline: none;
+}
+.chat-input:focus { box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* ------------------------------------------------------- game over (bust) -- */
+
+.game-over {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  background: rgba(20, 24, 32, 0.92);
+  backdrop-filter: blur(6px);
+  text-align: center;
+  padding: 24px;
+}
+.game-over-text {
+  font-size: 34px;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.game-over-okay {
+  background: #2b7de9;
+  border-color: #2b7de9;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+  padding: 13px 48px;
+  border-radius: 12px;
+}
+.game-over-okay:hover:not(:disabled) { filter: brightness(1.12); }
+
 /* ----------------------------------------------------------------- mobile -- */
 
 @media (max-width: 900px) {
@@ -795,4 +960,171 @@ input[type='range'] { width: 100%; accent-color: var(--gold); }
   .card.small .suit { font-size: 12px; }
   .raise-controls { width: 100%; }
   .action-buttons .btn { min-width: 92px; }
+}
+
+/* --------------------------------------------------- chat unread badge -- */
+
+.chat-toggle { position: relative; }
+.chat-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #e05248;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+/* --------------------------------------------------------- icon buttons -- */
+
+.icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 0.12s, color 0.12s;
+}
+.icon-btn:hover { filter: brightness(1.2); color: var(--text); }
+/* The "hidden code" state uses the eye-off glyph whose slash should read red. */
+.icon-btn .eye-slash line { stroke: var(--danger); }
+
+/* --------------------------------------------- host panel + dropdowns -- */
+
+.host-panel-btn {
+  background: #000;
+  border-color: #000;
+  color: #fff;
+}
+.host-panel-btn:hover:not(:disabled) { filter: brightness(1.4); }
+
+.dropdown-anchor { position: relative; }
+.dropdown-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 220px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  padding: 8px;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dropdown-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  padding: 4px 6px;
+}
+
+.panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.panel-row:hover { filter: brightness(1.1); }
+
+.switch {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s, background 0.15s;
+}
+.switch[aria-checked='true'] { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked='true']::after { transform: translateX(18px); background: #06201c; }
+
+.panel-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.panel-action:hover { filter: brightness(1.15); }
+
+/* Vote kick option list */
+.vote-options { display: flex; flex-direction: column; gap: 4px; }
+.vote-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.vote-option:hover:not(:disabled) { border-color: var(--accent); }
+.vote-option:disabled { opacity: 0.55; cursor: not-allowed; }
+.vote-option .vote-name { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vote-option .vote-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.vote-option .vote-done { color: var(--accent); font-size: 12px; font-weight: 700; }
+.vote-empty { padding: 6px; font-size: 12.5px; color: var(--muted); }
+
+/* ------------------------------------------------------------- log red -- */
+
+.log .log-red { color: var(--danger); font-weight: 700; }
+
+/* --------------------------------------------------- system chat line -- */
+
+.chat-msg.system {
+  color: var(--muted);
+  font-style: italic;
+  text-align: center;
+  font-size: 12px;
 }
